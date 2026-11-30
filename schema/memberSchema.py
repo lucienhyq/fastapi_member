@@ -1,5 +1,5 @@
 from datetime import datetime
-from typing import Optional
+from typing import List, Optional
 from pydantic import BaseModel, Field, EmailStr, field_serializer
 
 
@@ -48,6 +48,7 @@ class MemberRegister(BaseModel):
         description="11位手机号",
         examples=["13900139000"],
     )
+    addUserId: Optional[int] = Field(None, description="推荐人会员ID（选填）")
 
 
 class MemberLogin(BaseModel):
@@ -68,6 +69,8 @@ class MemberCreate(MemberBase):
         examples=["123456"],
     )
     is_active: bool = Field(True, description="是否启用账号")
+    addUserId: Optional[int] = Field(0, description="推荐会员ID（不传或传0时自动使用当前登录人ID）")
+    role: Optional[int] = Field(None, description="角色ID（关联roles.id）")
 
 
 class MemberUpdate(BaseModel):
@@ -80,6 +83,29 @@ class MemberUpdate(BaseModel):
         None, min_length=6, max_length=32, description="重置密码（留空则不修改）"
     )
     is_active: Optional[bool] = Field(None, description="是否启用账号")
+    addUserId: Optional[int] = Field(None, description="推荐会员ID")
+    role: Optional[int] = Field(None, description="角色ID（关联roles.id）")
+
+
+class ReferrerInfo(BaseModel):
+    """推荐人精简信息"""
+
+    id: int
+    username: str
+    nickname: Optional[str] = None
+    phone: Optional[str] = None
+
+    model_config = {"from_attributes": True}
+
+
+class RoleInfo(BaseModel):
+    """角色精简信息"""
+
+    id: int
+    name: str
+    permissions: List[str] = Field(default_factory=list)
+
+    model_config = {"from_attributes": True}
 
 
 class MemberResponse(MemberBase):
@@ -90,6 +116,10 @@ class MemberResponse(MemberBase):
     created_at: datetime = Field(..., description="注册/创建时间")
     updated_at: Optional[datetime] = Field(None, description="更新时间")
     point: Optional[int] = Field(None, description="积分值")
+    addUserId: Optional[int] = Field(None, description="推荐会员ID")
+    role: Optional[int] = Field(None, description="角色ID")
+    referrer: Optional[ReferrerInfo] = Field(None, description="推荐人信息")
+    role_info: Optional[RoleInfo] = Field(None, description="角色及权限信息")
 
     # 自动把返回给前端的时间格式化为 "YYYY-MM-DD HH:MM:SS"
     @field_serializer("created_at", "updated_at")

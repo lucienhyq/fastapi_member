@@ -11,7 +11,7 @@ from schema.memberSchema import (
     MemberUpdate,
 )
 from service.memberService import member_service
-from middle.dependencies import get_current_user
+from middle.dependencies import get_current_user, require_permissions
 
 router = APIRouter(
     prefix="/members",
@@ -78,8 +78,8 @@ def get_current_member_info(
     "/",
     response_model=MemberResponse,
     status_code=status.HTTP_201_CREATED,
-    summary="添加会员",
-    description="后台管理员添加新会员账号并写入数据库，可指定启用状态",
+    summary="添加会员（需要管理员权限）",
+    description="后台管理员添加新会员账号并写入数据库，未指定 addUserId 时自动记录当前登录管理员为推荐人",
 )
 @router.post(
     "/add",
@@ -90,45 +90,49 @@ def get_current_member_info(
 def add_member(
     member_in: MemberCreate,
     db: Session = Depends(get_db),
+    login_member: MemberResponse = Depends(require_permissions("admin")),
 ):
     """
-    **添加会员接口（已接入数据库）**
+    **添加会员接口（需要 `admin` 权限）**
     - `username`: 用户名（必填，唯一）
     - `password`: 密码（必填）
     - `nickname`: 昵称（选填）
     - `email`: 邮箱（选填，唯一）
     - `phone`: 手机号（选填）
     - `is_active`: 是否启用（默认True）
+    - `addUserId`: 推荐会员ID（选填，不传或传0时自动使用当前登录人ID）
+    - `role`: 角色ID（选填，关联 `roles.id`）
     """
-    return member_service.create(db, member_in)
+    return member_service.create(db, member_in, login_member)
 
 
 @router.put(
     "/{member_id}",
     response_model=MemberResponse,
-    summary="编辑会员",
-    description="根据会员ID修改数据库中的会员基本资料或状态（传哪个字段更新哪个字段）",
+    summary="编辑会员（需要管理员权限）",
+    description="根据会员ID修改数据库中的会员基本资料、角色或状态（传哪个字段更新哪个字段）",
 )
 def update_member(
     member_id: int = Path(..., description="会员ID", ge=1),
     member_in: MemberUpdate = ...,
+    operator: MemberResponse = Depends(require_permissions("admin")),
     db: Session = Depends(get_db),
 ):
     """
-    **编辑会员信息（已接入数据库）**
-    - 仅提交需要更新的字段即可
+    **编辑会员信息（需要 `admin` 权限）**
+    - 仅提交需要更新的字段即可（支持更新 `nickname`、`email`、`phone`、`password`、`is_active`、`addUserId`、`role`）
     """
     return member_service.update(db, member_id, member_in)
 
 
 @router.delete(
     "/{member_id}",
-    summary="【依赖注入演示】删除会员（需要登录）",
-    description="根据会员ID从数据库删除指定会员记录（必须在请求头携带有效 Bearer token 才能操作）",
+    summary="删除会员（需要管理员权限）",
+    description="根据会员ID从数据库删除指定会员记录（必须在请求头携带具备 admin 权限的有效 Bearer token）",
 )
 def delete_member(
     member_id: int = Path(..., description="要删除的会员ID", ge=1),
-    operator: MemberResponse = Depends(get_current_user),
+    operator: MemberResponse = Depends(require_permissions("admin")),
     db: Session = Depends(get_db),
 ):
     """
@@ -141,17 +145,18 @@ def delete_member(
 @router.get(
     "/",
     response_model=List[MemberResponse],
-    summary="获取会员列表",
-    description="从数据库分页查询会员列表，支持关键词模糊搜索",
+    summary="获取会员列表（需要登录）",
+    description="从数据库分页查询会员列表，支持关键词模糊搜索（需携带有效 Bearer token）",
 )
 def list_members(
     skip: int = Query(0, ge=0, description="跳过记录数（偏移量）"),
     limit: int = Query(10, ge=1, le=100, description="每页返回记录数"),
     keyword: Optional[str] = Query(None, description="搜索关键词（用户名/昵称/手机号）"),
+    current_user: MemberResponse = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
     """
-    **获取会员列表（已接入数据库）**
+    **获取会员列表（已接入数据库，需要登录）**
     - 支持分页参数 `skip` 和 `limit`
     - 支持 `keyword` 关键词过滤
     """
@@ -161,14 +166,15 @@ def list_members(
 @router.get(
     "/{member_id}",
     response_model=MemberResponse,
-    summary="获取会员详情",
-    description="根据会员ID从数据库查询会员详情信息",
+    summary="获取会员详情（需要登录）",
+    description="根据会员ID从数据库查询会员详情信息（需携带有效 Bearer token）",
 )
 def get_member(
     member_id: int = Path(..., description="会员ID", ge=1),
+    current_user: MemberResponse = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
     """
-    **获取指定会员详情（已接入数据库）**
+    **获取指定会员详情（已接入数据库，需要登录）**
     """
     return member_service.get_by_id(db, member_id)

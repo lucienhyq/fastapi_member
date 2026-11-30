@@ -4,7 +4,7 @@ from fastapi import HTTPException, status
 from sqlalchemy import or_
 from sqlalchemy.orm import Session
 
-from model import MemberORM
+from model import MemberORM, PointHistoryORM, RoleORM
 from middle.security import (
     create_access_token,
     decode_access_token,
@@ -18,13 +18,25 @@ from schema.memberSchema import (
     MemberUpdate,
     MemberResponse,
 )
+from service.pointService import point_service
 
 
 class MemberService:
     """会员业务逻辑层服务（SQLAlchemy + JWT + bcrypt 加密版）"""
 
     def init_default_data(self, db: Session):
-        """如果数据库为空，初始化演示账号（密码已加密）"""
+        """如果数据库为空，初始化演示账号及默认管理员角色（密码已加密）"""
+        admin_role = db.query(RoleORM).filter(RoleORM.name == "超级管理员").first()
+        if not admin_role:
+            admin_role = RoleORM(
+                name="超级管理员",
+                permissions=["admin", "Vipuser"],
+                description="系统默认超级管理员角色",
+                is_active=True,
+            )
+            db.add(admin_role)
+            db.flush()
+
         if db.query(MemberORM).count() == 0:
             default_users = [
                 MemberORM(
@@ -34,18 +46,17 @@ class MemberService:
                     phone="13800000000",
                     password=hash_password("adminpassword"),
                     is_active=True,
-                ),
-                MemberORM(
-                    username="vip_user",
-                    nickname="尊贵会员",
-                    email="vip@example.com",
-                    phone="13900000000",
-                    password=hash_password("vippassword"),
-                    is_active=True,
-                ),
+                    role=admin_role.id,
+                )
             ]
             db.add_all(default_users)
-            db.commit()
+        else:
+            admin_user = db.query(MemberORM).filter(MemberORM.username == "admin").first()
+            if admin_user and admin_user.role is None:
+                admin_user.role = admin_role.id
+
+        db.commit()
+        point_service.get_setting(db)
 
     def _check_unique(
         self,
@@ -142,8 +153,22 @@ class MemberService:
         return MemberResponse.model_validate(member)
 
     def register(self, db: Session, data: MemberRegister) -> MemberResponse:
-        """会员自主注册（密码加密后写入数据库）"""
+        """会员自主注册（密码加密入库，并在同一事务内发放注册与推荐积分）"""
         self._check_unique(db, username=data.username, email=data.email, phone=data.phone)
+
+        referrer = None
+        if data.addUserId is not None and data.addUserId > 0:
+            referrer = (
+                db.query(MemberORM)
+                .filter(MemberORM.id == data.addUserId, MemberORM.is_active == True)
+                .first()
+            )
+            if not referrer:
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail=f"推荐人ID '{data.addUserId}' 不存在或已被禁用",
+                )
+
         new_member = MemberORM(
             username=data.username,
             password=hash_password(data.password),
@@ -151,15 +176,70 @@ class MemberService:
             email=data.email,
             phone=data.phone,
             is_active=True,
+            addUserId=referrer.id if referrer else 0,
+            point=0,
         )
-        db.add(new_member)
-        db.commit()
-        db.refresh(new_member)
+
+        try:
+            db.add(new_member)
+            db.flush()  # 提前获取自增ID，但先不提交事务
+
+            setting = point_service.get_setting(db, auto_commit=False)
+            if setting.is_enabled:
+                if setting.register_bonus > 0:
+                    point_service.change_points(
+                        db,
+                        user_id=new_member.id,
+                        amount=setting.register_bonus,
+                        remark="新会员注册赠送",
+                    )
+                if referrer:
+                    if setting.referral_bonus > 0:
+                        point_service.change_points(
+                            db,
+                            user_id=referrer.id,
+                            amount=setting.referral_bonus,
+                            remark=f"推荐新会员 {new_member.username} 注册奖励",
+                        )
+                    if setting.invitee_bonus > 0:
+                        point_service.change_points(
+                            db,
+                            user_id=new_member.id,
+                            amount=setting.invitee_bonus,
+                            remark=f"受会员 {referrer.username} 邀请额外奖励",
+                        )
+
+            db.commit()
+            db.refresh(new_member)
+        except Exception:
+            db.rollback()
+            raise
+
         return MemberResponse.model_validate(new_member)
 
-    def create(self, db: Session, data: MemberCreate) -> MemberResponse:
+    def _validate_role(self, db: Session, role_id: Optional[int]):
+        """校验角色ID是否存在"""
+        if role_id is None:
+            return
+        role = db.query(RoleORM).filter(RoleORM.id == role_id).first()
+        if not role:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=f"角色ID '{role_id}' 不存在",
+            )
+
+    def create(
+        self,
+        db: Session,
+        data: MemberCreate,
+        login_member: Optional[MemberResponse] = None,
+    ) -> MemberResponse:
         """管理员/后台添加会员（密码加密后写入数据库）"""
+        add_user_id = data.addUserId
+        if login_member and not add_user_id:
+            add_user_id = login_member.id
         self._check_unique(db, username=data.username, email=data.email, phone=data.phone)
+        self._validate_role(db, data.role)
         new_member = MemberORM(
             username=data.username,
             password=hash_password(data.password),
@@ -167,6 +247,8 @@ class MemberService:
             email=data.email,
             phone=data.phone,
             is_active=data.is_active,
+            addUserId=add_user_id,
+            role=data.role,
         )
         db.add(new_member)
         db.commit()
@@ -206,6 +288,11 @@ class MemberService:
             member.password = hash_password(data.password)
         if data.is_active is not None:
             member.is_active = data.is_active
+        if data.addUserId is not None:
+            member.addUserId = data.addUserId
+        if data.role is not None:
+            self._validate_role(db, data.role)
+            member.role = data.role
 
         member.updated_at = datetime.now()
         db.commit()
@@ -221,6 +308,7 @@ class MemberService:
                 detail=f"会员ID '{member_id}' 不存在",
             )
         username = member.username
+        db.query(PointHistoryORM).filter(PointHistoryORM.user_id == member_id).delete()
         db.delete(member)
         db.commit()
         return {"id": member_id, "username": username, "message": "会员删除成功"}
@@ -228,7 +316,6 @@ class MemberService:
     def get_by_id(self, db: Session, member_id: int) -> MemberResponse:
         """根据ID从数据库获取会员详情"""
         member = db.query(MemberORM).filter(MemberORM.id == member_id).first()
-        print(member.created_at)
         if not member:
             raise HTTPException(
                 status_code=status.HTTP_404_NOT_FOUND,
