@@ -51,7 +51,9 @@ class MemberService:
             ]
             db.add_all(default_users)
         else:
-            admin_user = db.query(MemberORM).filter(MemberORM.username == "admin").first()
+            admin_user = (
+                db.query(MemberORM).filter(MemberORM.username == "admin").first()
+            )
             if admin_user and admin_user.role is None:
                 admin_user.role = admin_role.id
 
@@ -154,7 +156,9 @@ class MemberService:
 
     def register(self, db: Session, data: MemberRegister) -> MemberResponse:
         """会员自主注册（密码加密入库，并在同一事务内发放注册与推荐积分）"""
-        self._check_unique(db, username=data.username, email=data.email, phone=data.phone)
+        self._check_unique(
+            db, username=data.username, email=data.email, phone=data.phone
+        )
 
         referrer = None
         if data.addUserId is not None and data.addUserId > 0:
@@ -238,7 +242,9 @@ class MemberService:
         add_user_id = data.addUserId
         if login_member and not add_user_id:
             add_user_id = login_member.id
-        self._check_unique(db, username=data.username, email=data.email, phone=data.phone)
+        self._check_unique(
+            db, username=data.username, email=data.email, phone=data.phone
+        )
         self._validate_role(db, data.role)
         new_member = MemberORM(
             username=data.username,
@@ -330,8 +336,11 @@ class MemberService:
         limit: int = 10,
         keyword: Optional[str] = None,
     ) -> List[MemberResponse]:
-        """从数据库分页查询会员列表（支持关键词搜索）"""
+        """从数据库分页查询会员列表（支持关键词搜索，排除所有管理员角色）"""
         query = db.query(MemberORM)
+        query = query.filter(
+            or_(MemberORM.role.is_(None), MemberORM.role != 1)
+        )
         if keyword:
             like_pattern = f"%{keyword}%"
             query = query.filter(

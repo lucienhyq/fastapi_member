@@ -1,3 +1,5 @@
+from contextlib import redirect_stderr
+
 from fastapi import Depends, HTTPException, status
 from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
 from sqlalchemy.orm import Session
@@ -29,7 +31,7 @@ def require_permissions(*required_permissions: str):
         if not any(perm in user_perms for perm in required_permissions):
             raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN,
-                detail="权限不足，无法执行此操作",
+                detail="权限不足，无法执行此操作"
             )
         return current_user
 

@@ -152,7 +152,7 @@ def list_members(
     skip: int = Query(0, ge=0, description="跳过记录数（偏移量）"),
     limit: int = Query(10, ge=1, le=100, description="每页返回记录数"),
     keyword: Optional[str] = Query(None, description="搜索关键词（用户名/昵称/手机号）"),
-    current_user: MemberResponse = Depends(get_current_user),
+    operator: MemberResponse = Depends(require_permissions("admin")),
     db: Session = Depends(get_db),
 ):
     """
